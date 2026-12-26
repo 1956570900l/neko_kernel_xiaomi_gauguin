@@ -1,0 +1,156 @@
+name: Build gauguin KernelSU-Next + SUSFS kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: 'ksu | control (control = no KSU, baseline test)'
+        required: false
+        default: 'ksu'
+      ksu_hook:
+        description: 'KSU hook mode: syscall_table | manual'
+        required: false
+        default: 'syscall_table'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      VARIANT: ${{ github.event.inputs.variant }}
+      KSU_HOOK: ${{ github.event.inputs.ksu_hook }}
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ca-certificates curl cpio flex \
+            gcc-aarch64-linux-gnu gcc-arm-none-eabi \
+            clang-17 lld-17 llvm-17 \
+            libelf-dev libssl-dev liblz4-tool libxml2 libxml2-utils \
+            pngcrush python3 python-is-python3 rsync unzip zip zlib1g-dev patch
+
+      - name: Setup clang symlinks
+        run: |
+          sudo ln -sf /usr/bin/clang-17 /usr/bin/clang
+          sudo ln -sf /usr/bin/clang++-17 /usr/bin/clang++
+          sudo ln -sf /usr/bin/ld.lld-17 /usr/bin/ld.lld
+          sudo ln -sf /usr/bin/llvm-ar-17 /usr/bin/llvm-ar
+          sudo ln -sf /usr/bin/llvm-nm-17 /usr/bin/llvm-nm
+          sudo ln -sf /usr/bin/llvm-objcopy-17 /usr/bin/llvm-objcopy
+          sudo ln -sf /usr/bin/llvm-objdump-17 /usr/bin/llvm-objdump
+          sudo ln -sf /usr/bin/llvm-strip-17 /usr/bin/llvm-strip
+          sudo ln -sf /usr/bin/llvm-readelf-17 /usr/bin/llvm-readelf
+
+      - name: Fetch KernelSU-Next (legacy + SUSFS glue) and SUSFS kernel files
+        if: env.VARIANT == 'ksu'
+        run: |
+          set -e
+          git clone --depth 1 --filter=blob:none --no-checkout -b vmuru-evo-perf https://github.com/a12s-dev/vmuru /tmp/vmuru
+          cd /tmp/vmuru
+          git sparse-checkout init --no-cone
+          cat > .git/info/sparse-checkout <<'EOF'
+          /drivers/kernelsu/
+          /fs/susfs.c
+          /fs/sus_su.c
+          /include/linux/susfs.h
+          /include/linux/susfs_def.h
+          /include/linux/sus_su.h
+          EOF
+          git checkout
+          cd "$GITHUB_WORKSPACE"
+          cp -r /tmp/vmuru/drivers/kernelsu drivers/kernelsu
+          for f in fs/susfs.c fs/sus_su.c include/linux/susfs.h include/linux/susfs_def.h include/linux/sus_su.h; do
+            if [ -f "/tmp/vmuru/$f" ]; then cp "/tmp/vmuru/$f" "$f"; echo "copied $f"; fi
+          done
+          ls drivers/kernelsu | head -20
+          grep -n "susfs_ksu" drivers/kernelsu/Kbuild
+
+      - name: Apply SUSFS kernel call-site patch (4.19)
+        if: env.VARIANT == 'ksu'
+        run: |
+          set -e
+          curl -fsSL --retry 5 -o /tmp/susfs419.patch https://raw.githubusercontent.com/Zhanfg/susfs4ksu/kernel-4.19/kernel_patches/50_add_susfs_in_kernel-4.19.patch
+          echo "patch bytes: $(wc -c < /tmp/susfs419.patch)"
+          patch -p1 --forward --fuzz=3 < /tmp/susfs419.patch || true
+          echo "--- rejects ---"
+          find . -name '*.rej' -not -path './.git/*' | head -30
+          if find . -name '*.rej' -not -path './.git/*' | grep -q .; then echo 'PATCH HAS REJECTS'; exit 1; fi
+
+      - name: Wire KernelSU-Next and defconfig
+        if: env.VARIANT == 'ksu'
+        run: |
+          set -e
+          grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          DEFCONFIG=arch/arm64/configs/vendor/gauguin_user_defconfig
+          cat >> "$DEFCONFIG" <<'EOF'
+
+          # KernelSU-Next legacy + SUSFS v1.5.5
+          CONFIG_KPROBES=y
+          CONFIG_KSU=y
+          # CONFIG_KSU_DEBUG is not set
+          CONFIG_KSU_SUSFS=y
+          CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT=y
+          CONFIG_KSU_SUSFS_SUS_PATH=y
+          CONFIG_KSU_SUSFS_SUS_MOUNT=y
+          CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT=y
+          CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT=y
+          CONFIG_KSU_SUSFS_SUS_KSTAT=y
+          # CONFIG_KSU_SUSFS_SUS_OVERLAYFS is not set
+          CONFIG_KSU_SUSFS_TRY_UMOUNT=y
+          CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT=y
+          CONFIG_KSU_SUSFS_SPOOF_UNAME=y
+          # CONFIG_KSU_SUSFS_ENABLE_LOG is not set
+          CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
+          CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
+          CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
+          # CONFIG_KSU_SUSFS_SUS_SU is not set
+          EOF
+          if [ "$KSU_HOOK" = "manual" ]; then
+            printf 'CONFIG_KSU_MANUAL_HOOK=y\n# CONFIG_KSU_KPROBES_HOOK is not set\n# CONFIG_KSU_SYSCALL_TABLE_HOOK is not set\n' >> "$DEFCONFIG"
+          else
+            printf '# CONFIG_KSU_MANUAL_HOOK is not set\n# CONFIG_KSU_KPROBES_HOOK is not set\nCONFIG_KSU_SYSCALL_TABLE_HOOK=y\n' >> "$DEFCONFIG"
+          fi
+          echo '--- defconfig tail ---'
+          tail -n 35 "$DEFCONFIG"
+
+      - name: Build kernel
+        run: |
+          set -o pipefail
+          bash build.sh all 2>&1 | tee build.log
+
+      - name: Verify
+        if: always()
+        run: |
+          echo '--- KernelSU / SUSFS log lines ---'
+          grep -E 'KernelSU|SUSFS|susfs' build.log | head -30 || true
+          echo "kernelsu objects compiled: $(grep -c 'drivers/kernelsu/' build.log || true)"
+          echo "ksu symbols in System.map: $(grep -ciE 'ksu_|kernelsu' ../out/System.map || true)"
+          echo "susfs symbols in System.map: $(grep -ci 'susfs' ../out/System.map || true)"
+          echo '--- .config ---'
+          grep -E '^CONFIG_(KSU|KSU_SUSFS|KSU_SYSCALL_TABLE_HOOK|KSU_MANUAL_HOOK|KSU_KPROBES_HOOK|KPROBES)=' ../out/.config || true
+          echo '--- compile errors (if any) ---'
+          grep -nE 'error:|Error [0-9]+' build.log | head -40 || true
+
+      - name: Collect artifacts
+        if: always()
+        run: |
+          mkdir -p artifacts
+          cp ../out/AnyKernel3-main/*.zip artifacts/ 2>/dev/null || true
+          cp ../out/System.map artifacts/System.map 2>/dev/null || true
+          cp ../out/.config artifacts/kernel.config 2>/dev/null || true
+          cp build.log artifacts/build.log 2>/dev/null || true
+          ls -la artifacts
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-ksunext-susfs-${{ env.VARIANT }}-${{ env.KSU_HOOK }}
+          path: artifacts/*
