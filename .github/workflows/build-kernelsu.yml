@@ -1,0 +1,99 @@
+name: Build gauguin official KernelSU kernel
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ca-certificates curl cpio flex \
+            gcc-aarch64-linux-gnu gcc-arm-none-eabi \
+            clang-17 lld-17 llvm-17 \
+            libelf-dev libssl-dev liblz4-tool libxml2 libxml2-utils \
+            pngcrush python3 python-is-python3 rsync unzip zip zlib1g-dev
+
+      - name: Setup clang symlinks
+        run: |
+          sudo ln -sf /usr/bin/clang-17 /usr/bin/clang
+          sudo ln -sf /usr/bin/clang++-17 /usr/bin/clang++
+          sudo ln -sf /usr/bin/ld.lld-17 /usr/bin/ld.lld
+          sudo ln -sf /usr/bin/llvm-ar-17 /usr/bin/llvm-ar
+          sudo ln -sf /usr/bin/llvm-nm-17 /usr/bin/llvm-nm
+          sudo ln -sf /usr/bin/llvm-objcopy-17 /usr/bin/llvm-objcopy
+          sudo ln -sf /usr/bin/llvm-objdump-17 /usr/bin/llvm-objdump
+          sudo ln -sf /usr/bin/llvm-strip-17 /usr/bin/llvm-strip
+          sudo ln -sf /usr/bin/llvm-readelf-17 /usr/bin/llvm-readelf
+
+      - name: Integrate official KernelSU v3.3.2
+        run: |
+          git clone --branch v3.3.2 --single-branch https://github.com/tiann/KernelSU KernelSU
+          (cd KernelSU && git log -1 --oneline && echo "commit count: $(git rev-list --count HEAD)")
+          ln -sf ../KernelSU/kernel drivers/kernelsu
+          grep -q "kernelsu" drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          ls -la drivers/kernelsu
+          tail -n 3 drivers/Makefile
+
+      - name: Enable KPROBES + official KernelSU in defconfig
+        run: |
+          DEFCONFIG=arch/arm64/configs/vendor/gauguin_user_defconfig
+          sed -i 's/^# CONFIG_KPROBES is not set/CONFIG_KPROBES=y/' "$DEFCONFIG"
+          grep -q '^CONFIG_KPROBES=y' "$DEFCONFIG" || echo 'CONFIG_KPROBES=y' >> "$DEFCONFIG"
+          cat >> "$DEFCONFIG" <<'EOF'
+
+          # KernelSU official v3.3.2
+          CONFIG_KPROBES=y
+          CONFIG_KPROBE_EVENTS=y
+          CONFIG_KSU=y
+          EOF
+          echo '--- defconfig key lines ---'
+          grep -nE '^(# )?CONFIG_(KPROBES|KPROBE_EVENTS|KSU|EXT4_FS|KALLSYMS|MODULES)[ =]' "$DEFCONFIG" | head -40
+
+      - name: Build kernel
+        run: |
+          set -o pipefail
+          bash build.sh all 2>&1 | tee build.log
+
+      - name: Verify official KernelSU really linked into vmlinux
+        run: |
+          set -e
+          echo '--- build.log: KernelSU version line ---'
+          grep -E 'KernelSU version:|KernelSU Manager package|KernelSU: Git repo' build.log || true
+          echo '--- build.log: kernelsu object compile count ---'
+          echo "drivers/kernelsu objects compiled: $(grep -c 'drivers/kernelsu/' build.log)"
+          echo '--- .config ---'
+          grep -E '^CONFIG_(KPROBES|KPROBE_EVENTS|KSU)=' ../out/.config
+          echo '--- System.map ksu/kernelsu symbols (head) ---'
+          grep -iE 'ksu_|kernelsu' ../out/System.map | head -30
+          echo "ksu/kernelsu symbols: $(grep -ciE 'ksu_|kernelsu' ../out/System.map)"
+          grep -q '^CONFIG_KSU=y' ../out/.config
+          grep -q '^CONFIG_KPROBES=y' ../out/.config
+          test "$(grep -c 'drivers/kernelsu/' build.log)" -gt 10
+          test "$(grep -ciE 'ksu_|kernelsu' ../out/System.map)" -gt 10
+          echo 'KernelSU official verified in vmlinux'
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p artifacts
+          cp ../out/AnyKernel3-main/*.zip artifacts/
+          cp ../out/System.map artifacts/System.map
+          cp ../out/.config artifacts/kernel.config
+          cp build.log artifacts/build.log
+          ls -la artifacts
+
+      - name: Upload flashable zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-anykernel3-kernelsu
+          path: artifacts/*
