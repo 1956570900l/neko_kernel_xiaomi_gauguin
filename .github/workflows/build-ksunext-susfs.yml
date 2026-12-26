@@ -80,7 +80,25 @@ jobs:
           patch -p1 --forward --fuzz=3 < /tmp/susfs419.patch || true
           echo "--- rejects ---"
           find . -name '*.rej' -not -path './.git/*' | head -30
-          if find . -name '*.rej' -not -path './.git/*' | grep -q .; then echo 'PATCH HAS REJECTS'; exit 1; fi
+          # sched.h hunk2 依赖 AOSP KABI 布局，neko 4.19.272 的 task_struct 尾部不同，手动补字段
+          REJ=$(find . -name '*.rej' -not -path './.git/*' | sed 's#^\./##')
+          BAD=$(echo "$REJ" | grep -v '^include/linux/sched.h.rej$' | grep -v '^$' || true)
+          if [ -n "$BAD" ]; then echo "UNEXPECTED REJECTS:"; echo "$BAD"; exit 1; fi
+          python3 - <<'PY'
+          p = 'include/linux/sched.h'
+          s = open(p).read()
+          if 'susfs_last_fake_mnt_id' not in s:
+              marker = '\trandomized_struct_fields_end'
+              assert marker in s, 'sched.h: randomized_struct_fields_end not found'
+              s = s.replace(marker, '#ifdef CONFIG_KSU_SUSFS\n\tu64 susfs_last_fake_mnt_id;\n#endif\n' + marker, 1)
+              open(p, 'w').write(s)
+              print('patched sched.h: susfs_last_fake_mnt_id added')
+          assert 'susfs_task_state' in s, 'sched.h: susfs_task_state missing (hunk1 not applied?)'
+          print('sched.h ok: susfs_task_state + susfs_last_fake_mnt_id present')
+          PY
+          rm -f include/linux/sched.h.rej
+          echo '--- final reject check ---'
+          if find . -name '*.rej' -not -path './.git/*' | grep -q .; then exit 1; fi
 
       - name: Wire KernelSU-Next and defconfig
         if: env.VARIANT == 'ksu'
