@@ -100,6 +100,13 @@ jobs:
           echo '--- final reject check ---'
           if find . -name '*.rej' -not -path './.git/*' | grep -q .; then exit 1; fi
 
+      - name: Apply KernelSU-Next manual hook call sites
+        if: env.VARIANT == 'ksu'
+        run: |
+          python3 .github/scripts/apply_manual_hooks.py .
+          echo '--- manual hook call sites ---'
+          grep -n 'ksu_handle_sys_reboot\|ksu_handle_execveat\|ksu_handle_faccessat\|ksu_handle_stat\|ksu_handle_vfs_read\|ksu_handle_input_handle_event' kernel/reboot.c fs/exec.c fs/open.c fs/stat.c fs/read_write.c drivers/input/input.c | head -30
+
       - name: Wire KernelSU-Next and defconfig
         if: env.VARIANT == 'ksu'
         run: |
