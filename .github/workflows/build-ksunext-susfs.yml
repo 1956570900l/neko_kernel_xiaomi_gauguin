@@ -111,6 +111,7 @@ jobs:
 
           # KernelSU-Next legacy + SUSFS v1.5.5
           CONFIG_KPROBES=y
+          CONFIG_KALLSYMS_ALL=y
           CONFIG_KSU=y
           # CONFIG_KSU_DEBUG is not set
           CONFIG_KSU_SUSFS=y
