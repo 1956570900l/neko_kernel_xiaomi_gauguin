@@ -50,6 +50,13 @@ jobs:
           s = s.replace(old, new)
           open(p, "w").write(s)
           print("patched init.c MODULE_IMPORT_NS guard")
+          p2 = "KernelSU/kernel/feature/sucompat.c"
+          s2 = open(p2).read()
+          old2 = "#include <linux/pgtable.h>"
+          assert old2 in s2
+          s2 = s2.replace(old2, "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n#include <linux/pgtable.h>\n#else\n#include <asm/pgtable.h>\n#endif")
+          open(p2, "w").write(s2)
+          print("patched sucompat.c pgtable include")
           PYEOF
           grep -n -A4 -B2 "MODULE_IMPORT_NS" KernelSU/kernel/core/init.c
           ln -sf ../KernelSU/kernel drivers/kernelsu
@@ -76,7 +83,7 @@ jobs:
       - name: Build kernel
         run: |
           set -o pipefail
-          bash build.sh all 2>&1 | tee build.log
+          MAKEFLAGS=-k bash build.sh all 2>&1 | tee build.log
 
       - name: Verify official KernelSU really linked into vmlinux
         run: |
