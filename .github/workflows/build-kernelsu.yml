@@ -1,4 +1,4 @@
-name: Build gauguin official KernelSU kernel
+name: Build gauguin official KernelSU v0.9.5 kernel
 
 on:
   workflow_dispatch:
@@ -35,30 +35,10 @@ jobs:
           sudo ln -sf /usr/bin/llvm-strip-17 /usr/bin/llvm-strip
           sudo ln -sf /usr/bin/llvm-readelf-17 /usr/bin/llvm-readelf
 
-      - name: Integrate official KernelSU v3.3.2
+      - name: Integrate official KernelSU v0.9.5 (last non-GKI release)
         run: |
-          git clone --branch v3.3.2 --single-branch https://github.com/tiann/KernelSU KernelSU
+          git clone --branch v0.9.5 --single-branch https://github.com/tiann/KernelSU KernelSU
           (cd KernelSU && git log -1 --oneline && echo "commit count: $(git rev-list --count HEAD)")
-          # 4.19 has no MODULE_IMPORT_NS (added in 5.4): wrap that call in a version guard
-          python3 - <<'PYEOF'
-          p = "KernelSU/kernel/core/init.c"
-          s = open(p).read()
-          s = s.replace("#include <linux/export.h>", "#include <linux/export.h>\n#include <linux/version.h>", 1)
-          old = "MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);"
-          new = "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)\n" + old + "\n#endif"
-          assert old in s
-          s = s.replace(old, new)
-          open(p, "w").write(s)
-          print("patched init.c MODULE_IMPORT_NS guard")
-          p2 = "KernelSU/kernel/feature/sucompat.c"
-          s2 = open(p2).read()
-          old2 = "#include <linux/pgtable.h>"
-          assert old2 in s2
-          s2 = s2.replace(old2, "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n#include <linux/pgtable.h>\n#else\n#include <asm/pgtable.h>\n#endif")
-          open(p2, "w").write(s2)
-          print("patched sucompat.c pgtable include")
-          PYEOF
-          grep -n -A4 -B2 "MODULE_IMPORT_NS" KernelSU/kernel/core/init.c
           ln -sf ../KernelSU/kernel drivers/kernelsu
           grep -q "kernelsu" drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
@@ -72,18 +52,18 @@ jobs:
           grep -q '^CONFIG_KPROBES=y' "$DEFCONFIG" || echo 'CONFIG_KPROBES=y' >> "$DEFCONFIG"
           cat >> "$DEFCONFIG" <<'EOF'
 
-          # KernelSU official v3.3.2
+          # KernelSU official v0.9.5
           CONFIG_KPROBES=y
           CONFIG_KPROBE_EVENTS=y
           CONFIG_KSU=y
           EOF
           echo '--- defconfig key lines ---'
-          grep -nE '^(# )?CONFIG_(KPROBES|KPROBE_EVENTS|KSU|EXT4_FS|KALLSYMS|MODULES)[ =]' "$DEFCONFIG" | head -40
+          grep -nE '^(# )?CONFIG_(KPROBES|KPROBE_EVENTS|KSU|OVERLAY_FS|KALLSYMS|MODULES)[ =]' "$DEFCONFIG" | head -40
 
       - name: Build kernel
         run: |
           set -o pipefail
-          MAKEFLAGS=-k bash build.sh all 2>&1 | tee build.log
+          bash build.sh all 2>&1 | tee build.log
 
       - name: Verify official KernelSU really linked into vmlinux
         run: |
@@ -93,15 +73,16 @@ jobs:
           echo '--- build.log: kernelsu object compile count ---'
           echo "drivers/kernelsu objects compiled: $(grep -c 'drivers/kernelsu/' build.log)"
           echo '--- .config ---'
-          grep -E '^CONFIG_(KPROBES|KPROBE_EVENTS|KSU)=' ../out/.config
+          grep -E '^CONFIG_(KPROBES|KPROBE_EVENTS|KSU|OVERLAY_FS)=' ../out/.config
           echo '--- System.map ksu/kernelsu symbols (head) ---'
           grep -iE 'ksu_|kernelsu' ../out/System.map | head -30
           echo "ksu/kernelsu symbols: $(grep -ciE 'ksu_|kernelsu' ../out/System.map)"
           grep -q '^CONFIG_KSU=y' ../out/.config
           grep -q '^CONFIG_KPROBES=y' ../out/.config
+          grep -qE 'KernelSU version: 11872' build.log
           test "$(grep -c 'drivers/kernelsu/' build.log)" -gt 10
           test "$(grep -ciE 'ksu_|kernelsu' ../out/System.map)" -gt 10
-          echo 'KernelSU official verified in vmlinux'
+          echo 'KernelSU v0.9.5 official verified in vmlinux'
 
       - name: Collect artifacts
         run: |
@@ -115,5 +96,5 @@ jobs:
       - name: Upload flashable zip
         uses: actions/upload-artifact@v4
         with:
-          name: kernel-anykernel3-kernelsu
+          name: kernel-anykernel3-kernelsu-095
           path: artifacts/*
