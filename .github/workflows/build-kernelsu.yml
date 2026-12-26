@@ -39,6 +39,19 @@ jobs:
         run: |
           git clone --branch v3.3.2 --single-branch https://github.com/tiann/KernelSU KernelSU
           (cd KernelSU && git log -1 --oneline && echo "commit count: $(git rev-list --count HEAD)")
+          # 4.19 has no MODULE_IMPORT_NS (added in 5.4): wrap that call in a version guard
+          python3 - <<'PYEOF'
+          p = "KernelSU/kernel/core/init.c"
+          s = open(p).read()
+          s = s.replace("#include <linux/export.h>", "#include <linux/export.h>\n#include <linux/version.h>", 1)
+          old = "MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);"
+          new = "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)\n" + old + "\n#endif"
+          assert old in s
+          s = s.replace(old, new)
+          open(p, "w").write(s)
+          print("patched init.c MODULE_IMPORT_NS guard")
+          PYEOF
+          grep -n -A4 -B2 "MODULE_IMPORT_NS" KernelSU/kernel/core/init.c
           ln -sf ../KernelSU/kernel drivers/kernelsu
           grep -q "kernelsu" drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
