@@ -258,6 +258,35 @@ ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)
 	if (!(file->f_mode & FMODE_READ))'''),
 ])
 
+# ------------------------------------------------------------------ kernel/sys.c
+patch('kernel/sys.c', [
+    ('susfs prctl hook', '''SYSCALL_DEFINE5(prctl, int, option, unsigned long, arg2, unsigned long, arg3,
+		unsigned long, arg4, unsigned long, arg5)
+{
+	struct task_struct *me = current;
+	unsigned char comm[sizeof(me->comm)];
+	long error;
+
+	error = security_task_prctl(option, arg2, arg3, arg4, arg5);''',
+     '''#ifdef CONFIG_KSU_SUSFS
+extern bool ksu_handle_susfs_prctl(int option, unsigned long arg2, unsigned long arg3,
+				   unsigned long arg4, unsigned long arg5);
+#endif
+SYSCALL_DEFINE5(prctl, int, option, unsigned long, arg2, unsigned long, arg3,
+		unsigned long, arg4, unsigned long, arg5)
+{
+	struct task_struct *me = current;
+	unsigned char comm[sizeof(me->comm)];
+	long error;
+
+#ifdef CONFIG_KSU_SUSFS
+	if (unlikely(ksu_handle_susfs_prctl(option, arg2, arg3, arg4, arg5)))
+		return 0;
+#endif
+
+	error = security_task_prctl(option, arg2, arg3, arg4, arg5);'''),
+])
+
 # --------------------------------------------------------- drivers/input/input.c
 patch('drivers/input/input.c', [
     ('input_handle_event hook', '''static void input_handle_event(struct input_dev *dev,
