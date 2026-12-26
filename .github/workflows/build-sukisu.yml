@@ -1,0 +1,149 @@
+name: Build gauguin SukiSU kernel
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-sukisu.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ca-certificates curl cpio flex \
+            gcc-aarch64-linux-gnu gcc-arm-none-eabi \
+            clang-17 lld-17 llvm-17 \
+            libelf-dev libssl-dev liblz4-tool libxml2 libxml2-utils \
+            pngcrush python3 python-is-python3 rsync unzip zip zlib1g-dev
+
+      - name: Setup clang symlinks
+        run: |
+          sudo ln -sf /usr/bin/clang-17 /usr/bin/clang
+          sudo ln -sf /usr/bin/clang++-17 /usr/bin/clang++
+          sudo ln -sf /usr/bin/ld.lld-17 /usr/bin/ld.lld
+          sudo ln -sf /usr/bin/llvm-ar-17 /usr/bin/llvm-ar
+          sudo ln -sf /usr/bin/llvm-nm-17 /usr/bin/llvm-nm
+          sudo ln -sf /usr/bin/llvm-objcopy-17 /usr/bin/llvm-objcopy
+          sudo ln -sf /usr/bin/llvm-objdump-17 /usr/bin/llvm-objdump
+          sudo ln -sf /usr/bin/llvm-strip-17 /usr/bin/llvm-strip
+          sudo ln -sf /usr/bin/llvm-readelf-17 /usr/bin/llvm-readelf
+
+      - name: Integrate SukiSU-Nova (manager-ci) with SUSFS
+        run: |
+          git clone --depth 1 --branch manager-ci https://github.com/SukiSU-Ultra/SukiSU-Ultra KernelSU
+          (cd KernelSU && git log -1 --oneline)
+          ln -sf ../KernelSU/kernel drivers/kernelsu
+          grep -q "kernelsu" drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          ls -la drivers/kernelsu
+
+      - name: Add KernelSU manual hooks to kernel source
+        run: |
+          python3 - <<'PYEOF'
+          def add_hook(path, marker, symbol, decl, call):
+              s = open(path).read()
+              if symbol in s:
+                  print(path, 'already patched')
+                  return
+              i = s.find(marker)
+              assert i != -1, path + ': marker not found'
+              line_start = s.rfind('\n', 0, i) + 1
+              s = s[:line_start] + '\n#ifdef CONFIG_KSU\n' + decl + '\n#endif\n' + s[line_start:]
+              i = s.find(marker)
+              j = s.find('{', i)
+              assert j != -1, path + ': brace not found'
+              s = s[:j+1] + '\n#ifdef CONFIG_KSU\n\t' + call + '\n#endif\n' + s[j+1:]
+              open(path, 'w').write(s)
+              print(path, 'patched')
+
+          add_hook('kernel/reboot.c', 'SYSCALL_DEFINE4(reboot, int, magic1', 'ksu_handle_sys_reboot',
+                   'extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);',
+                   'ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);')
+          add_hook('fs/exec.c', 'static int do_execveat_common(int fd, struct filename *filename,', 'ksu_handle_execveat',
+                   'extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);',
+                   'ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);')
+          add_hook('fs/open.c', 'long do_faccessat(int dfd, const char __user *filename, int mode)', 'ksu_handle_faccessat',
+                   'extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);',
+                   'ksu_handle_faccessat(&dfd, &filename, &mode, NULL);')
+          add_hook('fs/stat.c', 'int vfs_statx(int dfd, const char __user *filename, int flags,', 'ksu_handle_stat',
+                   'extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);',
+                   'ksu_handle_stat(&dfd, &filename, &flags);')
+          add_hook('fs/read_write.c', 'ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)', 'ksu_handle_vfs_read',
+                   'extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr, size_t *count_ptr, loff_t **pos);',
+                   'ksu_handle_vfs_read(&file, &buf, &count, &pos);')
+          add_hook('drivers/input/input.c', 'static void input_handle_event(struct input_dev *dev,', 'ksu_handle_input_handle_event',
+                   'extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);',
+                   'ksu_handle_input_handle_event(&type, &code, &value);')
+          PYEOF
+          grep -n "ksu_handle" kernel/reboot.c fs/exec.c fs/open.c fs/stat.c fs/read_write.c drivers/input/input.c
+
+      - name: Enable KPROBES + KernelSU + SUSFS in defconfig
+        run: |
+          DEFCONFIG=arch/arm64/configs/vendor/gauguin_user_defconfig
+          sed -i 's/^# CONFIG_KPROBES is not set/CONFIG_KPROBES=y/' "$DEFCONFIG"
+          grep -q '^CONFIG_KPROBES=y' "$DEFCONFIG" || echo 'CONFIG_KPROBES=y' >> "$DEFCONFIG"
+          cat >> "$DEFCONFIG" <<'EOF'
+
+          # KernelSU-Nova / SukiSU + SUSFS
+          CONFIG_KSU=y
+          CONFIG_KSU_MANUAL_HOOK=y
+          CONFIG_KSU_SUSFS=y
+          CONFIG_KSU_SUSFS_SUS_PATH=y
+          CONFIG_KSU_SUSFS_SUS_MOUNT=y
+          CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT=y
+          CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT=y
+          CONFIG_KSU_SUSFS_SUS_KSTAT=y
+          CONFIG_KSU_SUSFS_TRY_UMOUNT=y
+          CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT=y
+          CONFIG_KSU_SUSFS_SPOOF_UNAME=y
+          CONFIG_KSU_SUSFS_ENABLE_LOG=y
+          CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
+          CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
+          CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
+          EOF
+          echo '--- defconfig key lines ---'
+          grep -nE '^(# )?CONFIG_(KPROBES|KSU|EXT4_FS|KALLSYMS)[ =]' "$DEFCONFIG" | head -40
+
+      - name: Build kernel
+        run: bash build.sh all
+
+      - name: Verify KSU + SUSFS really linked into vmlinux
+        run: |
+          set -e
+          echo '--- .config ---'
+          grep -E '^CONFIG_(KPROBES|KSU|KSU_SUSFS)=' ../out/.config
+          echo '--- System.map ksu/susfs symbols (head) ---'
+          grep -iE 'ksu_|susfs' ../out/System.map | head -30
+          echo '--- counts ---'
+          echo "ksu_ symbols: $(grep -c -iE 'ksu_' ../out/System.map)"
+          echo "susfs symbols: $(grep -c -i 'susfs' ../out/System.map)"
+          grep -q '^CONFIG_KSU=y' ../out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y' ../out/.config
+          grep -q '^CONFIG_KPROBES=y' ../out/.config
+          grep -q 'ksu_handle_execveat' ../out/System.map
+          grep -qi 'susfs' ../out/System.map
+          echo 'KSU+SUSFS verified in vmlinux'
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p artifacts
+          cp ../out/AnyKernel3-main/*.zip artifacts/
+          cp ../out/System.map artifacts/System.map
+          cp ../out/.config artifacts/kernel.config
+          ls -la artifacts
+
+      - name: Upload flashable zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-anykernel3-sukisu
+          path: artifacts/*
