@@ -188,6 +188,8 @@ jobs:
           # official 4.19.113 carries 2 section mismatches (fixed in neko 272); downgrade to warning
           CONFIG_SECTION_MISMATCH_WARN_ONLY=y
           CONFIG_DEBUG_SECTION_MISMATCH=y
+          # official 4.19.113 gsi.o emits abs CRC relocs (R_AARCH64_ABS32) which fail under -shared PIE link; use relative CRCs
+          CONFIG_MODULE_REL_CRCS=y
           EOF
           if [ "$KSU_HOOK" = "manual" ]; then
             printf 'CONFIG_KSU_MANUAL_HOOK=y\n# CONFIG_KSU_KPROBES_HOOK is not set\n# CONFIG_KSU_SYSCALL_TABLE_HOOK is not set\n' >> "$DEFCONFIG"
