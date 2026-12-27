@@ -185,11 +185,6 @@ jobs:
           CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
           CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
           # CONFIG_KSU_SUSFS_SUS_SU is not set
-          # official 4.19.113 carries 2 section mismatches (fixed in neko 272); downgrade to warning
-          CONFIG_SECTION_MISMATCH_WARN_ONLY=y
-          CONFIG_DEBUG_SECTION_MISMATCH=y
-          # official 4.19.113 gsi.o emits abs CRC relocs (R_AARCH64_ABS32) which fail under -shared PIE link; use relative CRCs
-          CONFIG_MODULE_REL_CRCS=y
           EOF
           if [ "$KSU_HOOK" = "manual" ]; then
             printf 'CONFIG_KSU_MANUAL_HOOK=y\n# CONFIG_KSU_KPROBES_HOOK is not set\n# CONFIG_KSU_SYSCALL_TABLE_HOOK is not set\n' >> "$DEFCONFIG"
@@ -198,6 +193,21 @@ jobs:
           fi
           echo '--- defconfig tail ---'
           tail -n 35 "$DEFCONFIG"
+
+      - name: Apply baseline config fixes (section mismatch + rel crcs)
+        run: |
+          set -e
+          DEFCONFIG=arch/arm64/configs/vendor/gauguin_user_defconfig
+          cat >> "$DEFCONFIG" <<'EOF'
+
+          # official 4.19.113 carries 2 section mismatches -> downgrade to warning
+          CONFIG_SECTION_MISMATCH_WARN_ONLY=y
+          CONFIG_DEBUG_SECTION_MISMATCH=y
+          # official 4.19.113 gsi.o emits abs CRC relocs -> use relative CRCs
+          CONFIG_MODULE_REL_CRCS=y
+          EOF
+          echo '--- baseline config tail ---'
+          tail -n 8 "$DEFCONFIG"
 
       - name: Build kernel
         run: |
