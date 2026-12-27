@@ -25,6 +25,17 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Replace kernel source with official gauguin-r-oss (4.19.113)
+        run: |
+          set -e
+          cd "$GITHUB_WORKSPACE"
+          curl -fsSL --retry 5 -o /tmp/official.tar.gz https://codeload.github.com/MiCode/Xiaomi_Kernel_OpenSource/tar.gz/refs/heads/gauguin-r-oss
+          mkdir -p /tmp/official && tar xzf /tmp/official.tar.gz -C /tmp/official --strip-components=1
+          find . -maxdepth 1 -mindepth 1 ! -name '.git' ! -name '.github' ! -name 'build.sh' -exec rm -rf {} +
+          rsync -a --exclude='.github' /tmp/official/ ./
+          echo '--- Makefile version (expect 4.19.113) ---'
+          head -5 Makefile
+
       - name: Install dependencies
         run: |
           sudo apt-get update -y
@@ -83,16 +94,34 @@ jobs:
           BAD=$(echo "$REJ" | grep -v '^include/linux/sched.h.rej$' | grep -v '^$' || true)
           if [ -n "$BAD" ]; then echo "UNEXPECTED REJECTS:"; echo "$BAD"; exit 1; fi
           python3 - <<'PY'
+          # official 113 has no ANDROID_KABI, so sched.h hunks reject -> patch both fields
           p = 'include/linux/sched.h'
           s = open(p).read()
+          add = ''
+          if 'susfs_task_state' not in s:
+              add += '#ifdef CONFIG_KSU_SUSFS\n\tu64 susfs_task_state;\n#endif\n'
           if 'susfs_last_fake_mnt_id' not in s:
+              add += '#ifdef CONFIG_KSU_SUSFS\n\tu64 susfs_last_fake_mnt_id;\n#endif\n'
+          if add:
               marker = '\trandomized_struct_fields_end'
               assert marker in s, 'sched.h: randomized_struct_fields_end not found'
-              s = s.replace(marker, '#ifdef CONFIG_KSU_SUSFS\n\tu64 susfs_last_fake_mnt_id;\n#endif\n' + marker, 1)
+              s = s.replace(marker, add + marker, 1)
               open(p, 'w').write(s)
-              print('patched sched.h: susfs_last_fake_mnt_id added')
-          assert 'susfs_task_state' in s, 'sched.h: susfs_task_state missing (hunk1 not applied?)'
-          print('sched.h ok: susfs_task_state + susfs_last_fake_mnt_id present')
+              print('patched sched.h: susfs_task_state + susfs_last_fake_mnt_id')
+          assert 'susfs_task_state' in s and 'susfs_last_fake_mnt_id' in s, 'sched.h fields missing'
+          print('sched.h ok')
+
+          # mount.h hunk also rejects -> patch susfs_mnt_id_backup
+          p = 'include/linux/mount.h'
+          s = open(p).read()
+          if 'susfs_mnt_id_backup' not in s:
+              marker = '\tvoid *data;\n} __randomize_layout;'
+              assert marker in s, 'mount.h: vfsmount data field not found'
+              s = s.replace(marker, '#ifdef CONFIG_KSU_SUSFS\n\tu64 susfs_mnt_id_backup;\n#endif\n' + marker, 1)
+              open(p, 'w').write(s)
+              print('patched mount.h: susfs_mnt_id_backup')
+          assert 'susfs_mnt_id_backup' in s, 'mount.h field missing'
+          print('mount.h ok')
           PY
           rm -f include/linux/sched.h.rej
           echo '--- final reject check ---'
@@ -112,6 +141,9 @@ jobs:
           grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
           DEFCONFIG=arch/arm64/configs/vendor/gauguin_user_defconfig
+          # spoof LOCALVERSION to match stock boot (4.19.113-perf-gd70e19d0749a)
+          sed -i 's/^CONFIG_LOCALVERSION="-perf"$/CONFIG_LOCALVERSION="-perf-gd70e19d0749a"/' "$DEFCONFIG"
+          sed -i 's/^CONFIG_LOCALVERSION_AUTO=y$/# CONFIG_LOCALVERSION_AUTO is not set/' "$DEFCONFIG"
           cat >> "$DEFCONFIG" <<'EOF'
 
           # KernelSU-Next legacy + SUSFS v1.5.5
