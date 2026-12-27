@@ -17,11 +17,10 @@
 #else
 #define MODULE_VERMAGIC_MODULE_UNLOAD ""
 #endif
-#ifdef CONFIG_MODVERSIONS
+/* Force "modversions" into vermagic for stock-module string compat.
+ * We intentionally do NOT enable CONFIG_MODVERSIONS (no CRC check),
+ * so stock vendor dlkm / TwT .ko load by string match only. */
 #define MODULE_VERMAGIC_MODVERSIONS "modversions "
-#else
-#define MODULE_VERMAGIC_MODVERSIONS ""
-#endif
 #ifndef MODULE_ARCH_VERMAGIC
 #define MODULE_ARCH_VERMAGIC ""
 #endif
