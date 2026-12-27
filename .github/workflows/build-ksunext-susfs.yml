@@ -51,21 +51,19 @@ jobs:
         if: env.VARIANT == 'ksu'
         run: |
           set -e
-          git clone --depth 1 --filter=blob:none --no-checkout -b vmuru-evo-perf https://github.com/a12s-dev/vmuru /tmp/vmuru
+          git clone --depth 1 --filter=blob:none --no-checkout -b pixelos-17.0 https://github.com/a12s-dev/vmuru /tmp/vmuru
           cd /tmp/vmuru
           git sparse-checkout init --no-cone
           cat > .git/info/sparse-checkout <<'EOF'
           /drivers/kernelsu/
           /fs/susfs.c
-          /fs/sus_su.c
           /include/linux/susfs.h
           /include/linux/susfs_def.h
-          /include/linux/sus_su.h
           EOF
           git checkout
           cd "$GITHUB_WORKSPACE"
           cp -r /tmp/vmuru/drivers/kernelsu drivers/kernelsu
-          for f in fs/susfs.c fs/sus_su.c include/linux/susfs.h include/linux/susfs_def.h include/linux/sus_su.h; do
+          for f in fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h; do
             if [ -f "/tmp/vmuru/$f" ]; then cp "/tmp/vmuru/$f" "$f"; echo "copied $f"; fi
           done
           ls drivers/kernelsu | head -20
