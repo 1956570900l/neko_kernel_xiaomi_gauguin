@@ -12,6 +12,11 @@ and the KernelSU compat layer compiles on official 4.19.113:
   2. fs/notify/fdinfo.c           -> replace the u32-mask block with inotify_mark_user_mask()
   3. drivers/kernelsu/compat/kernel_compat.h -> strscpy_pad guard 4.14.222 -> 5.1.0
      (strscpy_pad() landed in Linux 5.1; Xiaomi 4.19.113 lacks it)
+  4. drivers/platform/msm/gsi/gsi.c -> simplify gsi_write_channel_scratch()
+     signature under __GENKSYMS__ (its union-by-value param can't be expanded
+     by genksyms -> "version generation failed" -> weak __crc -> link failure)
+  5. lib/string.c -> add stpcpy() (clang lowers strcpy+strlen into stpcpy;
+     Xiaomi 4.19.113 lacks it, so tty_io.o link fails with undefined stpcpy)
 
 Idempotent: safe to run multiple times.
 """
@@ -150,6 +155,85 @@ def patch_rtic(root):
     print('init.h: neutralized __rticdata')
 
 
+def patch_gsi_scratch(root):
+    """Official 4.19.113 gsi_write_channel_scratch() passes
+    'union __packed gsi_channel_scratch val' BY VALUE. genksyms must fully
+    expand that union to version the symbol, but the union's packed member
+    structs trip genksyms, so 'version generation failed' and __crc_... stays
+    weak/undefined -> the vmlinux link fails (ABS32/PREL32 relocation against a
+    possibly-externally-bound symbol). gsi_read_channel_scratch() takes a
+    POINTER and versions fine, confirming value-vs-pointer expansion. Give
+    genksyms a simplified signature via __GENKSYMS__ (the macro genksyms
+    defines during its cpp pass)."""
+    p = os.path.join(root, 'drivers', 'platform', 'msm', 'gsi', 'gsi.c')
+    if not os.path.exists(p):
+        print('gsi.c: not found (skip)')
+        return
+    s = read(p)
+    if '__GENKSYMS__' in s:
+        print('gsi.c: already patched')
+        return
+    old = ('int gsi_write_channel_scratch(unsigned long chan_hdl,\n'
+           '\t\tunion __packed gsi_channel_scratch val)')
+    new = ('#ifdef __GENKSYMS__\n'
+           'int gsi_write_channel_scratch(unsigned long chan_hdl, unsigned long val)\n'
+           '#else\n'
+           'int gsi_write_channel_scratch(unsigned long chan_hdl,\n'
+           '\t\tunion __packed gsi_channel_scratch val)\n'
+           '#endif')
+    assert old in s, 'gsi.c: gsi_write_channel_scratch definition not found'
+    s = s.replace(old, new, 1)
+    write(p, s)
+    print('gsi.c: simplified gsi_write_channel_scratch signature for genksyms')
+
+
+def patch_string_stpcpy(root):
+    """clang lowers strcpy+strlen patterns into stpcpy() calls, but Xiaomi
+    4.19.113 does not carry stpcpy (it landed upstream in 5.10). neko 4.19.272
+    added a tiny stpcpy to lib/string.c for exactly this clang lowering. Port
+    it in so the tty_io.o link (show_cons_active) resolves stpcpy."""
+    p = os.path.join(root, 'lib', 'string.c')
+    if not os.path.exists(p):
+        print('lib/string.c: not found (skip)')
+        return
+    s = read(p)
+    if 'char *stpcpy(' in s:
+        print('lib/string.c: stpcpy already present')
+        return
+    anchor = 'EXPORT_SYMBOL(strcpy);\n#endif\n\n#ifndef __HAVE_ARCH_STRNCPY'
+    assert anchor in s, 'lib/string.c: strcpy anchor not found'
+    stpcpy = (
+        '/**\n'
+        ' * stpcpy - copy a string from src to dest returning a pointer to the new end\n'
+        ' *          of dest, including src\'s %NUL-terminator. May overrun dest.\n'
+        ' * @dest: pointer to end of string being copied into. Must be large enough\n'
+        ' *        to receive copy.\n'
+        ' * @src: pointer to the beginning of string being copied from. Must not overlap\n'
+        ' *       dest.\n'
+        ' *\n'
+        ' * stpcpy differs from strcpy in a key way: the return value is a pointer\n'
+        ' * to the new %NUL-terminating character in @dest. (For strcpy, the return\n'
+        ' * value is a pointer to the start of @dest). This interface is considered\n'
+        " * unsafe as it doesn't perform bounds checking of the inputs. As such it's\n"
+        ' * not recommended for usage. Instead, its definition is provided in case\n'
+        ' * the compiler lowers other libcalls to stpcpy.\n'
+        ' */\n'
+        'char *stpcpy(char *__restrict__ dest, const char *__restrict__ src);\n'
+        'char *stpcpy(char *__restrict__ dest, const char *__restrict__ src)\n'
+        '{\n'
+        "\twhile ((*dest++ = *src++) != '\\0')\n"
+        '\t\t/* nothing */;\n'
+        '\treturn --dest;\n'
+        '}\n'
+        'EXPORT_SYMBOL(stpcpy);\n'
+    )
+    s = s.replace(anchor,
+                  'EXPORT_SYMBOL(strcpy);\n#endif\n\n' + stpcpy + '\n#ifndef __HAVE_ARCH_STRNCPY',
+                  1)
+    write(p, s)
+    print('lib/string.c: added stpcpy')
+
+
 def main():
     root = sys.argv[1] if len(sys.argv) > 1 else '.'
     patch_inotify_h(root)
@@ -157,6 +241,8 @@ def main():
     patch_kernel_compat(root)
     patch_module_rel_crcs(root)
     patch_rtic(root)
+    patch_gsi_scratch(root)
+    patch_string_stpcpy(root)
     print('susfs inotify glue: OK')
 
 
