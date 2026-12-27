@@ -18,6 +18,7 @@ Idempotent: safe to run multiple times.
 
 import sys
 import os
+import re
 
 
 def read(p):
@@ -98,11 +99,64 @@ def patch_kernel_compat(root):
     print('kernel_compat.h: fixed strscpy_pad guard 4.14.222 -> 5.1.0')
 
 
+def patch_module_rel_crcs(root):
+    """Official 4.19.113 gsi.o emits R_AARCH64_ABS32 for the weak
+    __crc_gsi_write_channel_scratch symbol, which fails under the -shared PIE
+    vmlinux link. CONFIG_MODULE_REL_CRCS switches __CRC_SYMBOL to relative
+    CRCs (.long __crc_x - .) and avoids ABS32 entirely. It is a bool with no
+    prompt, so a bare CONFIG_MODULE_REL_CRCS=y in defconfig is ignored by
+    kconfig (sym_calc_value only honours rev_dep/select for invisible
+    symbols); give it a default y instead."""
+    p = os.path.join(root, 'init', 'Kconfig')
+    if not os.path.exists(p):
+        print('init/Kconfig: not found (skip)')
+        return
+    s = read(p)
+    if 'MODULE_REL_CRCS' not in s:
+        print('init/Kconfig: MODULE_REL_CRCS missing (skip)')
+        return
+    if re.search(r'config MODULE_REL_CRCS[ \t]*\n[ \t]*bool[ \t]*\n[ \t]*depends on MODVERSIONS[ \t]*\n[ \t]*default y', s):
+        print('init/Kconfig: MODULE_REL_CRCS already has default y')
+        return
+    pattern = re.compile(r'(config MODULE_REL_CRCS[ \t]*\n[ \t]*bool[ \t]*\n[ \t]*depends on MODVERSIONS)(\n)')
+    assert pattern.search(s), 'init/Kconfig: MODULE_REL_CRCS block not matched'
+    s = pattern.sub(r'\1\n\tdefault y\2', s, count=1)
+    write(p, s)
+    print('init/Kconfig: added default y to MODULE_REL_CRCS')
+
+
+def patch_rtic(root):
+    """Official 4.19.113 marks struct selinux_state __rticdata (section
+    .bss.rtic). clang + GNU ld then trips 'relocation truncated to fit:
+    R_AARCH64_ADR_PREL_PG_HI21 against selinux_state defined in .bss.rtic'.
+    neko 4.19.272 removed __rticdata entirely. Neutralize the macro so those
+    objects land back in the normal .bss; the RTIC_BSS linker input simply
+    becomes empty."""
+    p = os.path.join(root, 'include', 'linux', 'init.h')
+    if not os.path.exists(p):
+        print('init.h: not found (skip)')
+        return
+    s = read(p)
+    if '__rticdata' not in s:
+        print('init.h: __rticdata missing (skip)')
+        return
+    if not re.search(r'#define __rticdata\s+__attribute__', s):
+        print('init.h: __rticdata already neutralized')
+        return
+    pattern = re.compile(r'#define __rticdata\s+__attribute__\(\(section\("\.bss\.rtic"\)\)\)')
+    assert pattern.search(s), 'init.h: __rticdata definition not matched'
+    s = pattern.sub('#define __rticdata', s, count=1)
+    write(p, s)
+    print('init.h: neutralized __rticdata')
+
+
 def main():
     root = sys.argv[1] if len(sys.argv) > 1 else '.'
     patch_inotify_h(root)
     patch_fdinfo(root)
     patch_kernel_compat(root)
+    patch_module_rel_crcs(root)
+    patch_rtic(root)
     print('susfs inotify glue: OK')
 
 
