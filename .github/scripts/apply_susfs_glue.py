@@ -12,9 +12,10 @@ and the KernelSU compat layer compiles on official 4.19.113:
   2. fs/notify/fdinfo.c           -> replace the u32-mask block with inotify_mark_user_mask()
   3. drivers/kernelsu/compat/kernel_compat.h -> strscpy_pad guard 4.14.222 -> 5.1.0
      (strscpy_pad() landed in Linux 5.1; Xiaomi 4.19.113 lacks it)
-  4. drivers/platform/msm/gsi/gsi.c -> simplify gsi_write_channel_scratch()
-     signature under __GENKSYMS__ (its union-by-value param can't be expanded
-     by genksyms -> "version generation failed" -> weak __crc -> link failure)
+  4. drivers/platform/msm/gsi/gsi.c -> drop redundant '__packed' from
+     'union __packed gsi_channel_scratch' params (the union typedef is already
+     __packed; the inline __packed trips genksyms -> cascading version-generation
+     failure on every later export -> weak __crc link failure)
   5. lib/string.c -> add stpcpy() (clang lowers strcpy+strlen into stpcpy;
      Xiaomi 4.19.113 lacks it, so tty_io.o link fails with undefined stpcpy)
 
@@ -156,40 +157,30 @@ def patch_rtic(root):
 
 
 def patch_gsi_scratch(root):
-    """Official 4.19.113 gsi.c has THREE dead exports whose params use a
-    packed aggregate that genksyms cannot expand (anonymous member structs /
-    nested packed fields), so 'version generation failed' -> __crc_... stays
-    weak/undefined -> the vmlinux -shared link fails (PREL32 relocation against
-    an externally-bound symbol):
-      - gsi_write_channel_scratch(..., union __packed gsi_channel_scratch val)
-      - gsi_read_channel_scratch(..., union __packed gsi_channel_scratch *val)
-      - gsi_update_mhi_channel_scratch(..., struct __packed gsi_mhi_channel_scratch mscr)
-    Official 113 and neko 272 share IDENTICAL genksyms sources, so the STOCK
-    kernel hits the same failure: these are DEAD exports (no CRC = unusable to
-    any modversions module). Drop all three so genksyms never versions them and
-    no weak __crc relocation is emitted. The functions stay (non-static) for
-    built-in callers; they just stop being exported.
-    Note: gsi_write_channel_scratch3_reg / _scratch2_reg use gsi_wdi*_reg
-    unions which genksyms CAN expand, so they version fine and must NOT be
-    touched."""
+    """Official 4.19.113 gsi.c writes 'union __packed gsi_channel_scratch' in
+    function params. The '__packed' sitting BETWEEN 'union' and the type name
+    makes genksyms treat it as an inline union declaration it must fully expand,
+    but union gsi_channel_scratch contains anonymous member structs genksyms
+    cannot expand -> 'version generation failed' for that symbol, and the parser
+    state then cascades to every LATER export (write -> read -> update_mhi ->
+    query_channel_db_addr -> ...), so the vmlinux link fails on a weak __crc.
+    neko 4.19.272 fixed this by dropping the REDUNDANT '__packed' (the union
+    typedef itself is already __packed) while KEEPING the exports. Do exactly
+    that: rewrite 'union __packed gsi_channel_scratch' -> 'union gsi_channel_scratch'
+    (6 sites). Other __packed types (gsi_evt_scratch, gsi_wdi*_reg,
+    gsi_mhi_channel_scratch) stay untouched, matching neko."""
     p = os.path.join(root, 'drivers', 'platform', 'msm', 'gsi', 'gsi.c')
     if not os.path.exists(p):
         print('gsi.c: not found (skip)')
         return
     s = read(p)
-    changed = False
-    for name, why in [
-        ('gsi_write_channel_scratch', 'union __packed gsi_channel_scratch (by value)'),
-        ('gsi_read_channel_scratch', 'union __packed gsi_channel_scratch (pointer)'),
-        ('gsi_update_mhi_channel_scratch', 'struct __packed gsi_mhi_channel_scratch'),
-    ]:
-        exp = 'EXPORT_SYMBOL(%s);' % name
-        if exp in s:
-            s = s.replace(exp, '/* EXPORT_SYMBOL(%s) dropped: %s param cannot be CRC-versioned by genksyms */' % (name, why), 1)
-            changed = True
-            print('gsi.c: dropped EXPORT_SYMBOL(%s)' % name)
-    if changed:
+    old = 'union __packed gsi_channel_scratch'
+    if old in s:
+        s = s.replace(old, 'union gsi_channel_scratch')
         write(p, s)
+        print('gsi.c: removed redundant __packed from union gsi_channel_scratch')
+    else:
+        print('gsi.c: union __packed gsi_channel_scratch already absent')
     print('gsi.c: done')
 
 
