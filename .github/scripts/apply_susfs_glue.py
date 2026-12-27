@@ -6,10 +6,12 @@ the baseline kernel already carries KernelSU's inotify change
 (inotify_mark_user_mask()). Official 4.19.113 does NOT have it, so the SUSFS
 patch fuzz-applies and corrupts fdinfo.c (implicit declaration + stray u32 mask).
 
-This script makes the two KernelSU-side changes so the SUSFS patch matches
-exactly:
+This script makes the KernelSU-side changes so the SUSFS patch matches exactly
+and the KernelSU compat layer compiles on official 4.19.113:
   1. fs/notify/inotify/inotify.h  -> add INOTIFY_USER_MASK + inotify_mark_user_mask
   2. fs/notify/fdinfo.c           -> replace the u32-mask block with inotify_mark_user_mask()
+  3. drivers/kernelsu/compat/kernel_compat.h -> strscpy_pad guard 4.14.222 -> 5.1.0
+     (strscpy_pad() landed in Linux 5.1; Xiaomi 4.19.113 lacks it)
 
 Idempotent: safe to run multiple times.
 """
@@ -80,10 +82,27 @@ def patch_fdinfo(root):
     print('fdinfo.c: replaced mask block with inotify_mark_user_mask')
 
 
+def patch_kernel_compat(root):
+    p = os.path.join(root, 'drivers', 'kernelsu', 'compat', 'kernel_compat.h')
+    if not os.path.exists(p):
+        print('kernel_compat.h: not found (skip)')
+        return
+    s = read(p)
+    if 'KERNEL_VERSION(5, 1, 0)' in s:
+        print('kernel_compat.h: already patched')
+        return
+    old = 'KERNEL_VERSION(4, 14, 222)'
+    assert old in s, 'kernel_compat.h: strscpy_pad guard not found'
+    s = s.replace(old, 'KERNEL_VERSION(5, 1, 0)', 1)
+    write(p, s)
+    print('kernel_compat.h: fixed strscpy_pad guard 4.14.222 -> 5.1.0')
+
+
 def main():
     root = sys.argv[1] if len(sys.argv) > 1 else '.'
     patch_inotify_h(root)
     patch_fdinfo(root)
+    patch_kernel_compat(root)
     print('susfs inotify glue: OK')
 
 
