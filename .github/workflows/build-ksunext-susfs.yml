@@ -39,6 +39,8 @@ jobs:
           # 恢复 neko 的 Makefile + scripts（clang-17 兼容）
           cp /tmp/neko_Makefile Makefile
           rm -rf scripts && cp -a /tmp/neko_scripts scripts
+          # 去掉 4.19 后期严格 -Werror（官方 113 旧代码有 implicit-int 等）
+          sed -i 's/-Werror=implicit-int/-Wno-implicit-int/g; s/-Werror=strict-prototypes/-Wno-strict-prototypes/g; s/-Werror=date-time/-Wno-date-time/g; s/-Werror=incompatible-pointer-types/-Wno-incompatible-pointer-types/g; s/-Werror=designated-init/-Wno-designated-init/g' Makefile
           echo '--- Makefile version (expect 4.19.113) ---'
           head -5 Makefile
 
