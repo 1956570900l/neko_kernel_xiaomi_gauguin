@@ -88,6 +88,15 @@ jobs:
           ls drivers/kernelsu | head -20
           grep -n "susfs_ksu" drivers/kernelsu/Kbuild
 
+      - name: Apply KernelSU inotify glue (for SUSFS fdinfo.c match)
+        if: env.VARIANT == 'ksu'
+        run: |
+          set -e
+          python3 .github/scripts/apply_susfs_glue.py .
+          echo '--- inotify glue ---'
+          grep -n 'inotify_mark_user_mask\|INOTIFY_USER_MASK' fs/notify/inotify/inotify.h
+          grep -n 'inotify_mark_user_mask' fs/notify/fdinfo.c
+
       - name: Apply SUSFS kernel call-site patch (4.19)
         if: env.VARIANT == 'ksu'
         run: |
