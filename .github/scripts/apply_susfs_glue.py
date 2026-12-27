@@ -156,31 +156,36 @@ def patch_rtic(root):
 
 
 def patch_gsi_scratch(root):
-    """Official 4.19.113 has TWO dead exports whose params use
-    'union __packed gsi_channel_scratch' directly:
-      - gsi_write_channel_scratch(..., union ... val)   (by value)
-      - gsi_read_channel_scratch(..., union ... *val)   (by pointer)
-    genksyms cannot expand this union (it has anonymous member structs), so
-    'version generation failed' -> __crc_... stays weak/undefined -> the
-    vmlinux -shared link fails (PREL32 relocation against an externally-bound
-    symbol). Official 113 and neko 272 share IDENTICAL genksyms sources, so
-    the STOCK kernel hits the same failure: these are DEAD exports (no CRC =
-    unusable to any modversions module). Drop BOTH exports so genksyms never
-    versions them and no weak __crc relocation is emitted. The functions stay
-    (non-static) for built-in callers; they just stop being exported.
-    Note: gsi_write_channel_scratch3_reg / _scratch2_reg / gsi_update_mhi_channel_scratch
-    use DIFFERENT union/struct types (gsi_wdi*_reg / gsi_mhi_channel_scratch)
-    which genksyms CAN expand, so they version fine and must NOT be touched."""
+    """Official 4.19.113 gsi.c has THREE dead exports whose params use a
+    packed aggregate that genksyms cannot expand (anonymous member structs /
+    nested packed fields), so 'version generation failed' -> __crc_... stays
+    weak/undefined -> the vmlinux -shared link fails (PREL32 relocation against
+    an externally-bound symbol):
+      - gsi_write_channel_scratch(..., union __packed gsi_channel_scratch val)
+      - gsi_read_channel_scratch(..., union __packed gsi_channel_scratch *val)
+      - gsi_update_mhi_channel_scratch(..., struct __packed gsi_mhi_channel_scratch mscr)
+    Official 113 and neko 272 share IDENTICAL genksyms sources, so the STOCK
+    kernel hits the same failure: these are DEAD exports (no CRC = unusable to
+    any modversions module). Drop all three so genksyms never versions them and
+    no weak __crc relocation is emitted. The functions stay (non-static) for
+    built-in callers; they just stop being exported.
+    Note: gsi_write_channel_scratch3_reg / _scratch2_reg use gsi_wdi*_reg
+    unions which genksyms CAN expand, so they version fine and must NOT be
+    touched."""
     p = os.path.join(root, 'drivers', 'platform', 'msm', 'gsi', 'gsi.c')
     if not os.path.exists(p):
         print('gsi.c: not found (skip)')
         return
     s = read(p)
     changed = False
-    for name in ['gsi_write_channel_scratch', 'gsi_read_channel_scratch']:
+    for name, why in [
+        ('gsi_write_channel_scratch', 'union __packed gsi_channel_scratch (by value)'),
+        ('gsi_read_channel_scratch', 'union __packed gsi_channel_scratch (pointer)'),
+        ('gsi_update_mhi_channel_scratch', 'struct __packed gsi_mhi_channel_scratch'),
+    ]:
         exp = 'EXPORT_SYMBOL(%s);' % name
         if exp in s:
-            s = s.replace(exp, '/* EXPORT_SYMBOL(%s) dropped: union gsi_channel_scratch param cannot be CRC-versioned by genksyms */' % name, 1)
+            s = s.replace(exp, '/* EXPORT_SYMBOL(%s) dropped: %s param cannot be CRC-versioned by genksyms */' % (name, why), 1)
             changed = True
             print('gsi.c: dropped EXPORT_SYMBOL(%s)' % name)
     if changed:
