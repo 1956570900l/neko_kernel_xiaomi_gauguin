@@ -91,7 +91,7 @@ jobs:
           find . -name '*.rej' -not -path './.git/*' | head -30
           # sched.h hunk2 依赖 AOSP KABI 布局，neko 4.19.272 的 task_struct 尾部不同，手动补字段
           REJ=$(find . -name '*.rej' -not -path './.git/*' | sed 's#^\./##')
-          BAD=$(echo "$REJ" | grep -v '^include/linux/sched.h.rej$' | grep -v '^$' || true)
+          BAD=$(echo "$REJ" | grep -v '^include/linux/sched.h.rej$' | grep -v '^include/linux/mount.h.rej$' | grep -v '^$' || true)
           if [ -n "$BAD" ]; then echo "UNEXPECTED REJECTS:"; echo "$BAD"; exit 1; fi
           python3 - <<'PY'
           # official 113 has no ANDROID_KABI, so sched.h hunks reject -> patch both fields
@@ -123,7 +123,7 @@ jobs:
           assert 'susfs_mnt_id_backup' in s, 'mount.h field missing'
           print('mount.h ok')
           PY
-          rm -f include/linux/sched.h.rej
+          rm -f include/linux/sched.h.rej include/linux/mount.h.rej
           echo '--- final reject check ---'
           if find . -name '*.rej' -not -path './.git/*' | grep -q .; then exit 1; fi
 
