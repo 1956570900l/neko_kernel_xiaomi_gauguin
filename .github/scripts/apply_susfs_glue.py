@@ -156,42 +156,33 @@ def patch_rtic(root):
 
 
 def patch_gsi_scratch(root):
-    """Official 4.19.113 gsi_write_channel_scratch() passes
-    'union __packed gsi_channel_scratch val' BY VALUE. genksyms must fully
-    expand that union to version the symbol, but the union's packed member
-    structs trip genksyms -> 'version generation failed' -> __crc_... stays
-    weak/undefined -> the vmlinux -shared link fails. Official 113 and neko 272
-    share IDENTICAL genksyms sources, so the STOCK kernel hits the same
-    failure: this symbol is a DEAD export (no CRC = unusable to any modversions
-    module). The correct fix is to DROP the export entirely so genksyms never
-    tries to version it and no weak __crc relocation is emitted. The function
-    stays (non-static) for any built-in caller; it just stops being exported."""
+    """Official 4.19.113 has TWO dead exports whose params use
+    'union __packed gsi_channel_scratch' directly:
+      - gsi_write_channel_scratch(..., union ... val)   (by value)
+      - gsi_read_channel_scratch(..., union ... *val)   (by pointer)
+    genksyms cannot expand this union (it has anonymous member structs), so
+    'version generation failed' -> __crc_... stays weak/undefined -> the
+    vmlinux -shared link fails (PREL32 relocation against an externally-bound
+    symbol). Official 113 and neko 272 share IDENTICAL genksyms sources, so
+    the STOCK kernel hits the same failure: these are DEAD exports (no CRC =
+    unusable to any modversions module). Drop BOTH exports so genksyms never
+    versions them and no weak __crc relocation is emitted. The functions stay
+    (non-static) for built-in callers; they just stop being exported.
+    Note: gsi_write_channel_scratch3_reg / _scratch2_reg / gsi_update_mhi_channel_scratch
+    use DIFFERENT union/struct types (gsi_wdi*_reg / gsi_mhi_channel_scratch)
+    which genksyms CAN expand, so they version fine and must NOT be touched."""
     p = os.path.join(root, 'drivers', 'platform', 'msm', 'gsi', 'gsi.c')
     if not os.path.exists(p):
         print('gsi.c: not found (skip)')
         return
     s = read(p)
     changed = False
-    # 1) simplify signature under __GENKSYMS__ (harmless; kept for reference)
-    if '__GENKSYMS__' not in s:
-        old = ('int gsi_write_channel_scratch(unsigned long chan_hdl,\n'
-               '\t\tunion __packed gsi_channel_scratch val)')
-        new = ('#ifdef __GENKSYMS__\n'
-               'int gsi_write_channel_scratch(unsigned long chan_hdl, unsigned long val)\n'
-               '#else\n'
-               'int gsi_write_channel_scratch(unsigned long chan_hdl,\n'
-               '\t\tunion __packed gsi_channel_scratch val)\n'
-               '#endif')
-        assert old in s, 'gsi.c: gsi_write_channel_scratch definition not found'
-        s = s.replace(old, new, 1)
-        changed = True
-        print('gsi.c: simplified gsi_write_channel_scratch signature for genksyms')
-    # 2) drop the dead export (the real fix)
-    exp = 'EXPORT_SYMBOL(gsi_write_channel_scratch);'
-    if exp in s:
-        s = s.replace(exp, '/* EXPORT_SYMBOL(gsi_write_channel_scratch) dropped: union-by-value param cannot be CRC-versioned by genksyms */', 1)
-        changed = True
-        print('gsi.c: dropped EXPORT_SYMBOL(gsi_write_channel_scratch)')
+    for name in ['gsi_write_channel_scratch', 'gsi_read_channel_scratch']:
+        exp = 'EXPORT_SYMBOL(%s);' % name
+        if exp in s:
+            s = s.replace(exp, '/* EXPORT_SYMBOL(%s) dropped: union gsi_channel_scratch param cannot be CRC-versioned by genksyms */' % name, 1)
+            changed = True
+            print('gsi.c: dropped EXPORT_SYMBOL(%s)' % name)
     if changed:
         write(p, s)
     print('gsi.c: done')
