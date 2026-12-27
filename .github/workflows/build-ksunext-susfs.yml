@@ -29,13 +29,15 @@ jobs:
         run: |
           set -e
           cd "$GITHUB_WORKSPACE"
-          # 备份 neko 的 scripts（4.19.272 已适配 clang-17 + 新 bison/flex，官方 113 scripts 不兼容）
+          # 备份 neko 的 Makefile + scripts（4.19.272 已适配 clang-17；官方 113 是 gcc 时代，clang 编译 host 对象报 -EL）
+          cp -a Makefile /tmp/neko_Makefile
           cp -a scripts /tmp/neko_scripts
           curl -fsSL --retry 5 -o /tmp/official.tar.gz https://codeload.github.com/MiCode/Xiaomi_Kernel_OpenSource/tar.gz/refs/heads/gauguin-r-oss
           mkdir -p /tmp/official && tar xzf /tmp/official.tar.gz -C /tmp/official --strip-components=1
           find . -maxdepth 1 -mindepth 1 ! -name '.git' ! -name '.github' ! -name 'build.sh' -exec rm -rf {} +
           rsync -a --exclude='.github' /tmp/official/ ./
-          # 用 neko scripts 覆盖（解决 host 工具兼容性）
+          # 恢复 neko 的 Makefile + scripts（clang-17 兼容）
+          cp /tmp/neko_Makefile Makefile
           rm -rf scripts && cp -a /tmp/neko_scripts scripts
           echo '--- Makefile version (expect 4.19.113) ---'
           head -5 Makefile
