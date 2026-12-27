@@ -185,6 +185,9 @@ jobs:
           CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
           CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
           # CONFIG_KSU_SUSFS_SUS_SU is not set
+          # official 4.19.113 carries 2 section mismatches (fixed in neko 272); downgrade to warning
+          CONFIG_SECTION_MISMATCH_WARN_ONLY=y
+          CONFIG_DEBUG_SECTION_MISMATCH=y
           EOF
           if [ "$KSU_HOOK" = "manual" ]; then
             printf 'CONFIG_KSU_MANUAL_HOOK=y\n# CONFIG_KSU_KPROBES_HOOK is not set\n# CONFIG_KSU_SYSCALL_TABLE_HOOK is not set\n' >> "$DEFCONFIG"
